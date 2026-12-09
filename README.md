@@ -1,4 +1,4 @@
-# Source-grounded scientific figures
+# Generation and Editing of Scientific Diagrams
 
 This Agentic Science Playground Skill creates and revises editable scientific schematics, mechanisms, workflows, and source-data figures. It ties key figure objects to source evidence and produces editable SVG alongside PNG and PDF exports.
 

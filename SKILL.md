@@ -1,9 +1,9 @@
 ---
-name: source-grounded-scientific-figures
+name: generation-and-editing-of-scientific-diagrams
 description: Create or revise editable scientific schematics, mechanisms, workflows, and source-data plots when a figure must preserve scientific relationships, data mappings, traceable evidence, and publication export requirements.
 ---
 
-# Source-grounded scientific figures
+# Generation and Editing of Scientific Diagrams
 
 Turn the case materials into a figure that a reviewer can verify and a collaborator can edit. Resolve the science before arranging the artwork. Use the actual work order, attachments, tables and source figures, even if their topic differs from the case title.
 
