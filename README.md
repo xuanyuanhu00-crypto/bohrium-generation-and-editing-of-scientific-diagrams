@@ -1,10 +1,10 @@
 # Generation and Editing of Scientific Diagrams
 
-This Agentic Science Playground Skill creates and revises editable scientific schematics, mechanisms, workflows, and source-data figures. It ties key figure objects to source evidence and produces editable SVG alongside PNG and PDF exports.
+This v04 Skill for Agentic Science Playground keeps an editable SVG, source evidence, final rendered PNG/PDF and case acceptance tied together. It checks evidence-linked scientific semantics and scoped revisions in the actual files.
 
-- [Skill instructions](SKILL.md) explain how to interpret a case and verify the resulting figure.
-- [Workbench guide](references/workbench.md) covers dependencies, a synthetic example, PNG/PDF exports, and source-preserving edits.
-- `scripts/schematic.py` composes layered SVGs from evidence-linked diagram specifications.
-- `scripts/figure_io.py` renders SVG exports and compares changes to editable SVG objects.
+- [Use the Skill](SKILL.md)
+- [Acceptance workflow and example](references/acceptance.md)
+- [Submission description](SUBMISSION.md)
+- [Original published Skill for attempt 151418](https://github.com/xuanyuanhu00-crypto/bohrium-generation-and-editing-of-scientific-diagrams/tree/8cd465f4d5a0bc1a413f1dee4dae3e6eaa5ae808)
 
-This is the public entry for challenge `challenge-98e5a474`.
+This release is for challenge `challenge-98e5a474`.

@@ -83,16 +83,26 @@ def touches_box(start, end, rectangle):
     return True
 
 
-def intersects(a, b, c, d):
+def segment_interaction(a, b, c, d):
+    """Distinguish shared endpoints from crossings and positive-length overlaps."""
     def side(a, b, p):
         return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
 
+    tolerance = 1e-7
+    length = math.dist(a, b)
+    if length <= tolerance or math.dist(c, d) <= tolerance:
+        return None
+    ac, ad = side(a, b, c), side(a, b, d)
+    if max(abs(ac), abs(ad)) <= tolerance * length:
+        axis = max(range(2), key=lambda i: abs(b[i] - a[i]))
+        shared_length = min(max(a[axis], b[axis]), max(c[axis], d[axis])) - max(min(a[axis], b[axis]), min(c[axis], d[axis]))
+        return 'overlap' if shared_length > tolerance else None
     if {a, b} & {c, d}:
-        return False
+        return None
     if not all(max(min(a[k], b[k]), min(c[k], d[k])) <= min(max(a[k], b[k]), max(c[k], d[k]))
                for k in (0, 1)):
-        return False
-    return side(a, b, c) * side(a, b, d) <= 0 and side(c, d, a) * side(c, d, b) <= 0
+        return None
+    return 'crossing' if ac * ad <= 0 and side(c, d, a) * side(c, d, b) <= 0 else None
 
 
 def port(rectangle, side, gap):
@@ -122,11 +132,19 @@ def route(edge, nodes, previous, canvas):
     def evaluate(points):
         segments = list(zip(points, points[1:]))
         hits = [k for k, rect in blockers.items() if any(touches_box(p, q, rect) for p, q in segments)]
-        crossings = sum(intersects(p, q, r, s) for p, q in segments for r, s in previous)
+        crossings, shared_paths = 0, set()
+        for p, q in segments:
+            for other, r, s in previous:
+                interaction = segment_interaction(p, q, r, s)
+                if interaction == 'overlap':
+                    shared_paths.add(other)
+                elif interaction == 'crossing':
+                    crossings += 1
         outside = sum(not contains(canvas, (*point, 0, 0)) for point in points)
         distance = sum(math.dist(p, q) for p, q in segments)
         through_endpoints = sum(touches_box(p, q, rectangle) for p, q in segments for rectangle in (a, b))
-        return (outside, through_endpoints, len(hits), crossings * 36 + distance + len(segments) * 5), hits
+        score = (outside, through_endpoints, len(hits), len(shared_paths), crossings * 36 + distance + len(segments) * 5)
+        return score, hits, crossings, sorted(shared_paths)
 
     if 'via' in edge:
         routes = [[start, *(pair(p) for p in edge['via']), end]]
@@ -143,14 +161,15 @@ def route(edge, nodes, previous, canvas):
     routes = [points for points in routes if len(points) >= 2]
     if not routes:
         raise ValueError(f'{edge["id"]}: no visible edge; specify distinct endpoints or ports and via')
-    points = min(routes, key=lambda points: evaluate(points)[0])
-    score, hits = evaluate(points)
-    return points, hits, score[0], score[1]
+    points, evaluation = min(((points, evaluate(points)) for points in routes), key=lambda item: item[1][0])
+    score, hits, crossings, shared_paths = evaluation
+    return points, hits, score[0], score[1], crossings, shared_paths
 
 
 def evidence_index(data, source_dir):
-    index = data.get('evidence', {})
+    index = {key: dict(item) for key, item in data.get('evidence', {}).items()}
     for key, item in index.items():
+        item.pop('local_source_status', None)
         for field in ('source', 'locator', 'statement'):
             if not isinstance(item.get(field), str) or not item[field].strip():
                 raise ValueError(f'evidence {key}: missing {field}')
@@ -165,6 +184,7 @@ def evidence_index(data, source_dir):
                 raise ValueError(f'evidence {key}: source checksum differs from the supplied sha256')
             item['sha256'] = actual
         else:
+            item.pop('sha256', None)
             item['local_source_status'] = 'not_found_at_spec_path'
     return index
 
@@ -227,6 +247,7 @@ def compose(data, source_dir):
         raise ValueError('add at least one node')
     ids = set()
     warnings = []
+    blockers = []
     elements = {}
     for obj in [*groups, *nodes, *edges]:
         key = obj['id']
@@ -237,11 +258,12 @@ def compose(data, source_dir):
         if not isinstance(links, list) or not set(links) <= evidence.keys():
             raise ValueError(f'{key}: evidence must list defined evidence IDs')
         if not links:
-            warnings.append(f'{key}: no evidence reference')
+            blockers.append(f'{key}: no evidence reference')
         elements[key] = {'evidence': links}
     for key, item in evidence.items():
         if 'local_source_status' in item:
-            warnings.append(f'{key}: source could not be read relative to the specification')
+            message = f'{key}: source could not be read relative to the specification'
+            (blockers if any(key in row['evidence'] for row in elements.values()) else warnings).append(message)
 
     root = ET.Element(f'{{{SVG}}}svg', {'width': f'{width_mm:.8g}mm', 'height': f'{width_mm * height / width:.8g}mm',
                                        'viewBox': f'0 0 {width} {height}', 'version': '1.1',
@@ -270,9 +292,12 @@ def compose(data, source_dir):
         g = object_group(regions, obj)
         add(g, 'rect', {'x': x, 'y': y, 'width': w, 'height': h, 'rx': 10,
                         'fill': color(obj.get('fill', '#F1F5F9')), 'stroke': '#A8B8C6'})
+        if estimated_width(obj['label'], 15) > w - 24 or h < 28:
+            warnings.append(f'{key}: group label may overflow its region')
         add_text(g, x + 12, y + 22, obj['label'], 15, bold=True)
 
     previous_segments = []
+    overlap_pairs = []
     label_boxes = {}
     legend_styles = {}
     for edge in edges:
@@ -280,10 +305,12 @@ def compose(data, source_dir):
         if kind not in KINDS or any(edge[k] not in node_boxes for k in ('source', 'target')):
             raise ValueError(f'{key}: unsupported kind or missing source/target node')
         elements[key].update(source=edge['source'], target=edge['target'], kind=kind)
-        points, hits, outside, through = route(edge, node_boxes, previous_segments, canvas)
+        points, hits, outside, through, cross_count, shared_paths = route(edge, node_boxes, previous_segments, canvas)
         segments = list(zip(points, points[1:]))
-        cross_count = sum(intersects(p, q, r, s) for p, q in segments for r, s in previous_segments)
-        previous_segments.extend(segments)
+        previous_segments.extend((key, begin, end) for begin, end in segments)
+        if shared_paths:
+            overlap_pairs.extend({'earlier': other, 'later': key} for other in shared_paths)
+            blockers.append(f'{key}: positive-length path overlap with {", ".join(shared_paths)}')
         if hits or outside or through or cross_count:
             warnings.append(f'{key}: inspect route (other nodes={hits}, outside={outside}, '
                             f'endpoint penetrations={through}, earlier path crossings={cross_count})')
@@ -386,7 +413,9 @@ def compose(data, source_dir):
             if any(overlaps((0, y - 17, width, 22), rect) for rect in [*node_boxes.values(), *label_boxes.values()]):
                 warnings.append('legend may overlap the diagram; increase the bottom margin')
 
-    return root, {'version': '1.0.0', 'evidence': evidence, 'elements': elements, 'warnings': warnings}
+    return root, {'version': '1.1.0', 'status': 'partial' if blockers else 'ready',
+                  'evidence': evidence, 'elements': elements, 'warnings': warnings,
+                  'blocking_issues': blockers, 'edge_overlap_pairs': overlap_pairs}
 
 
 def main():
@@ -394,18 +423,27 @@ def main():
     parser.add_argument('spec', type=Path)
     parser.add_argument('--svg', type=Path, required=True)
     parser.add_argument('--audit', type=Path)
+    parser.add_argument('--allow-partial', action='store_true', help='Write a preview with explicit partial status for review')
     args = parser.parse_args()
     try:
+        paths = [path.resolve() for path in (args.spec, args.svg, args.audit) if path is not None]
+        if len(set(paths)) != len(paths):
+            raise ValueError('specification, SVG and audit must use separate paths')
         data = json.loads(args.spec.read_text(encoding='utf-8-sig'))
         root, audit = compose(data, args.spec.resolve().parent)
-        ET.indent(root, space='  ')
-        args.svg.parent.mkdir(parents=True, exist_ok=True)
-        ET.ElementTree(root).write(args.svg, encoding='utf-8', xml_declaration=True)
         message = json.dumps(audit, ensure_ascii=False, indent=2) + '\n'
         if args.audit:
             args.audit.parent.mkdir(parents=True, exist_ok=True)
             args.audit.write_text(message, encoding='utf-8')
-        print(json.dumps({'svg': str(args.svg), 'warnings': audit['warnings']}, ensure_ascii=True))
+        if audit['blocking_issues'] and not args.allow_partial:
+            raise ValueError('review required: ' + '; '.join(audit['blocking_issues']))
+        if audit['status'] == 'partial':
+            root.set('data-review-status', 'partial')
+        ET.indent(root, space='  ')
+        args.svg.parent.mkdir(parents=True, exist_ok=True)
+        ET.ElementTree(root).write(args.svg, encoding='utf-8', xml_declaration=True)
+        print(json.dumps({'svg': str(args.svg), 'status': audit['status'], 'warnings': audit['warnings'],
+                          'blocking_issues': audit['blocking_issues']}, ensure_ascii=True))
     except (ValueError, KeyError, TypeError, OSError) as error:
         parser.exit(2, f'schematic: {error}\n')
 
